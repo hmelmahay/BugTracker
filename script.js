@@ -156,9 +156,18 @@ async function initSupabase() {
 // ── Bugs CRUD ─────────────────────────────────────────────────────────────────
 
 async function loadBugs() {
-  const { data, error } = await db.from('bugs').select('*').order('created_at');
-  if (error) { setStatus('Error loading bugs: ' + error.message); return; }
-  bugs = data;
+  // One request returns at most 1,000 rows. Past that the newest cards silently
+  // went missing from the board, so read page after page.
+  const PAGE = 1000;
+  let rows = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await db.from('bugs').select('*')
+      .order('created_at').order('id').range(from, from + PAGE - 1);
+    if (error) { setStatus('Error loading bugs: ' + error.message); return; }
+    rows = rows.concat(data);
+    if (data.length < PAGE) break;
+  }
+  bugs = rows;
   renderAll();
   renderDeployBar();   // the "newer than this build" count depends on the board
   setStatus('Connected');
