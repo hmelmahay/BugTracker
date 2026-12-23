@@ -19,6 +19,27 @@ const STATUS_LABELS = {
   'closed':        'Closed',
 };
 
+// Categories owned by other systems, not Stevo app bugs. The Conference Room
+// (Grok / Codex / Claude / Muse) coordinates team tasks through rows it writes
+// here, so they are kept off the default board. They stay reachable: pick the
+// category explicitly in the filter and they come back.
+const NON_BUG_CATEGORIES = ['Room request'];
+
+// True when an activity row belongs to a category the board doesn't show.
+// Matched by the card's category when we have it, and by the title prefix the
+// writer uses, so rows for cards we never loaded (or that were deleted) still
+// get skipped.
+function isHiddenActivity(row) {
+  const bug = bugs.find(b => b.id === row.bug_id);
+  if (bug) return NON_BUG_CATEGORIES.includes(bug.category || '');
+  return NON_BUG_CATEGORIES.some(c => (row.bug_title || '').startsWith(c + ':'));
+}
+
+// The board's own cards — everything except the categories above.
+function boardBugs() {
+  return bugs.filter(b => !NON_BUG_CATEGORIES.includes(b.category || ''));
+}
+
 // Workflow fields shown as labeled sections on cards (when filled in)
 const CARD_SECTIONS = [
   ['question',      'Question'],
@@ -163,16 +184,21 @@ let lastActivity   = null;   // most recent bug_activity row
 let activityTicker = null;
 
 async function loadLastActivity() {
-  const { data, error } = await db
+  // Pull a short window rather than one row: the newest row is often a card
+  // the board hides, and we want the newest one it actually shows.
+  let q = db
     .from('bug_activity')
     .select('*')
     .order('at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .limit(25);
+  // Drop the bulk of the hidden rows server-side by the title prefix its writer
+  // uses; isHiddenActivity() below still catches any that didn't follow it.
+  for (const c of NON_BUG_CATEGORIES) q = q.not('bug_title', 'like', `${c}:%`);
+  const { data, error } = await q;
   if (error) { console.warn('Activity load failed:', error.message); return null; }
-  lastActivity = data;
+  lastActivity = (data || []).find(row => !isHiddenActivity(row)) || null;
   renderActivityBar();
-  return data;
+  return lastActivity;
 }
 
 function renderActivityBar() {
@@ -240,7 +266,7 @@ function renderDeployBar() {
 
   // Anything moved to Review after this build shipped isn't testable yet —
   // that's the thing worth knowing before you pick up the phone.
-  const pending = bugs.filter(b =>
+  const pending = boardBugs().filter(b =>
     b.status === 'in-review' &&
     (b.updated_at || b.created_at) &&
     new Date(b.updated_at || b.created_at).getTime() > new Date(published).getTime()
@@ -313,7 +339,8 @@ async function deleteBug(id) {
 function filteredBugs() {
   const q        = document.getElementById('searchInput').value.toLowerCase();
   const category = document.getElementById('categoryFilter').value;
-  return bugs.filter(b => {
+  // An explicit category pick wins, so a hidden category is still viewable.
+  return (category ? bugs : boardBugs()).filter(b => {
     if (category && (b.category || '') !== category) return false;
     if (q && !b.title.toLowerCase().includes(q) &&
              !(b.notes || '').toLowerCase().includes(q) &&
@@ -323,15 +350,16 @@ function filteredBugs() {
 }
 
 function renderAll() {
-  const list = filteredBugs();
+  const list  = filteredBugs();
+  const board = boardBugs();
 
   // Stats
-  document.getElementById('statTotal').textContent      = bugs.length;
-  document.getElementById('statOpen').textContent       = bugs.filter(b => b.status === 'open').length;
-  document.getElementById('statFeaturesOpen').textContent = bugs.filter(b => b.status === 'features-open').length;
-  document.getElementById('statQuestions').textContent  = bugs.filter(b => b.status === 'questions').length;
-  document.getElementById('statInProgress').textContent = bugs.filter(b => b.status === 'in-progress').length;
-  document.getElementById('statClosed').textContent     = bugs.filter(b => b.status === 'closed').length;
+  document.getElementById('statTotal').textContent      = board.length;
+  document.getElementById('statOpen').textContent       = board.filter(b => b.status === 'open').length;
+  document.getElementById('statFeaturesOpen').textContent = board.filter(b => b.status === 'features-open').length;
+  document.getElementById('statQuestions').textContent  = board.filter(b => b.status === 'questions').length;
+  document.getElementById('statInProgress').textContent = board.filter(b => b.status === 'in-progress').length;
+  document.getElementById('statClosed').textContent     = board.filter(b => b.status === 'closed').length;
 
   // Columns
   for (const status of STATUSES) {
