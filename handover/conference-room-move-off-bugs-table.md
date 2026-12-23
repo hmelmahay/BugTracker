@@ -52,7 +52,7 @@ new table matches real usage rather than copying the bug board's dead columns:
 | `title` | 230 | |
 | `status` | 230 | only `questions`, `in-review`, `in-progress`, `parked`, `closed` |
 | `reporter` | 230 | always `Conference room` |
-| `assigned_to` | 230 | the bug board dropped its assignee UI; the room uses this for routing, so keep it |
+| `assigned_to` | 230 | the board assigns cards to Steve / Davis / Bots; the room uses the same field for routing between agents, so keep it |
 | `steps` | 230 | |
 | `notes` | 230 | |
 | `question` | 224 | |
@@ -129,8 +129,10 @@ rather than migrating it. It is the only one of the 230 like this.
 - Block or redirect writes database-side. A CHECK constraint or an insert-
   redirect trigger breaks the room, because of the update path described above.
 - Delete from `bugs` before step 4 confirms the room has moved.
-- Assume the bug board's schema is a template. It carries unused columns
-  (`severity`, `loe`, `attachments`, `feedback`) from earlier versions.
+- Assume the bug board's schema is a template. It carries columns the room
+  never fills (`severity`, `loe`, `attachments`, `feedback`) and a `ref`
+  integer that is the board's own short #id — `room_requests` should not
+  copy `ref`; give it its own numbering if it wants one.
 
 ## Done looks like
 
