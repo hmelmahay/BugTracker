@@ -8,7 +8,7 @@ let db          = null;
 let bugs        = [];
 let currentUser = null;
 
-const STATUSES = ['open', 'features-open', 'questions', 'in-progress', 'in-review', 'closed'];
+const STATUSES = ['open', 'features-open', 'questions', 'in-progress', 'in-review', 'parked', 'closed'];
 
 const STATUS_LABELS = {
   'open':          'Bugs',
@@ -16,8 +16,17 @@ const STATUS_LABELS = {
   'questions':     'Questions',
   'in-progress':   'In Progress',
   'in-review':     'Review',
+  'parked':        'Parked',
   'closed':        'Closed',
 };
+
+// Every live card belongs to exactly one of these. The database fills a blank
+// from the column (Review -> Steve, Bugs/Features/In Progress -> Bots, Questions
+// -> Steve) and re-derives it when a card changes column, so the board never has
+// to guess — it only has to show it and let you override.
+const ASSIGNEES = ['Steve', 'Davis', 'Bots'];
+const ASSIGNEE_ORDER = { Steve: 0, Davis: 1, Bots: 2 };
+const SEVERITY_ORDER = { Critical: 0, High: 1, Medium: 2, Low: 3 };
 
 // Categories owned by other systems, not Stevo app bugs. The Conference Room
 // (Grok / Codex / Claude / Muse) coordinates team tasks through rows it writes
@@ -168,9 +177,18 @@ async function initSupabase() {
 // ── Bugs CRUD ─────────────────────────────────────────────────────────────────
 
 async function loadBugs() {
-  const { data, error } = await db.from('bugs').select('*').order('created_at');
-  if (error) { setStatus('Error loading bugs: ' + error.message); return; }
-  bugs = data;
+  // One request returns at most 1,000 rows. Past that the newest cards silently
+  // went missing from the board, so read page after page.
+  const PAGE = 1000;
+  let rows = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await db.from('bugs').select('*')
+      .order('created_at').order('id').range(from, from + PAGE - 1);
+    if (error) { setStatus('Error loading bugs: ' + error.message); return; }
+    rows = rows.concat(data);
+    if (data.length < PAGE) break;
+  }
+  bugs = rows;
   renderAll();
   renderDeployBar();   // the "newer than this build" count depends on the board
   setStatus('Connected');
@@ -336,22 +354,65 @@ async function deleteBug(id) {
 
 // ── Render ────────────────────────────────────────────────────────────────────
 
+function assigneeKey(b) {
+  return ASSIGNEES.includes(b.assigned_to) ? b.assigned_to : '';
+}
+
+// Comparators for the Sort control. Each falls back to created order so the
+// board is stable when two cards tie.
+const SORTERS = {
+  created:  (a, b) => (a.created_at || '').localeCompare(b.created_at || ''),
+  updated:  (a, b) => (b.updated_at || b.created_at || '').localeCompare(a.updated_at || a.created_at || ''),
+  assignee: (a, b) => ((ASSIGNEE_ORDER[assigneeKey(a)] ?? 9) - (ASSIGNEE_ORDER[assigneeKey(b)] ?? 9))
+                      || SORTERS.created(a, b),
+  severity: (a, b) => ((SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9))
+                      || SORTERS.created(a, b),
+};
+
 function filteredBugs() {
   const q        = document.getElementById('searchInput').value.toLowerCase();
   const category = document.getElementById('categoryFilter').value;
+  const assignee = document.getElementById('assigneeFilter').value;
+  const sortKey  = document.getElementById('sortSelect').value;
   // An explicit category pick wins, so a hidden category is still viewable.
-  return (category ? bugs : boardBugs()).filter(b => {
+  const list = (category ? bugs : boardBugs()).filter(b => {
     if (category && (b.category || '') !== category) return false;
-    if (q && !b.title.toLowerCase().includes(q) &&
-             !(b.notes || '').toLowerCase().includes(q) &&
-             !(b.steps || '').toLowerCase().includes(q)) return false;
+    if (assignee === '__none') { if (assigneeKey(b)) return false; }
+    else if (assignee && assigneeKey(b) !== assignee) return false;
+    if (q) {
+      // "#42", "42" and free text all search; an exact number match wins
+      const needle = q.replace(/^#/, '');
+      const matchesRef = b.ref != null && String(b.ref) === needle;
+      if (!matchesRef &&
+          !b.title.toLowerCase().includes(q) &&
+          !(b.notes || '').toLowerCase().includes(q) &&
+          !(b.steps || '').toLowerCase().includes(q)) return false;
+    }
     return true;
   });
+  return list.sort(SORTERS[sortKey] || SORTERS.created);
+}
+
+// "Davis (4)" in the filter menu: how many live cards each person owns right
+// now, so the count is visible before you filter — and Unassigned shows up
+// only if the database rule ever lets one through.
+function renderAssigneeCounts() {
+  const sel = document.getElementById('assigneeFilter');
+  const live = boardBugs().filter(b => b.status !== 'closed');
+  for (const opt of sel.options) {
+    if (!opt.value) { opt.textContent = `Everyone (${live.length})`; continue; }
+    const n = opt.value === '__none'
+      ? live.filter(b => !assigneeKey(b)).length
+      : live.filter(b => assigneeKey(b) === opt.value).length;
+    opt.textContent = `${opt.value === '__none' ? 'Unassigned' : opt.value} (${n})`;
+    opt.hidden = opt.value === '__none' && n === 0;
+  }
 }
 
 function renderAll() {
   const list  = filteredBugs();
   const board = boardBugs();
+  renderAssigneeCounts();
 
   // Stats
   document.getElementById('statTotal').textContent      = board.length;
@@ -398,6 +459,10 @@ function bugCard(b) {
   const reporterLabel = b.reporter
     ? `<span class="badge badge-reporter">${escHtml(b.reporter)}</span>`
     : '';
+  const owner = assigneeKey(b);
+  const assigneeLabel = owner
+    ? `<span class="badge badge-assignee assignee-${owner.toLowerCase()}" title="Assigned to ${owner}">${owner}</span>`
+    : (b.status === 'closed' ? '' : `<span class="badge badge-assignee assignee-none" title="Nobody owns this yet">Unassigned</span>`);
   const touched      = b.updated_at || b.created_at;
   const isRecent     = touched && (Date.now() - new Date(touched).getTime()) < 3600000;
   const updatedLabel = touched
@@ -405,8 +470,12 @@ function bugCard(b) {
     : '';
   return `
     <div class="bug-card" draggable="true" data-id="${escHtml(b.id)}">
-      <div class="bug-title">${escHtml(b.title)}</div>
+      <div class="bug-title">
+        <button type="button" class="bug-ref" data-ref="${escHtml(b.ref ?? '')}" title="Copy #${escHtml(b.ref ?? '')} to clipboard">#${escHtml(b.ref ?? '?')}</button>
+        <span class="bug-title-text">${escHtml(b.title)}</span>
+      </div>
       <div class="bug-meta">
+        ${assigneeLabel}
         ${categoryLabel}
         ${b.loe ? `<span class="badge badge-loe loe-${escHtml(String(b.loe).toLowerCase())}">LOE: ${escHtml(b.loe)}</span>` : ''}
         ${reporterLabel}
@@ -433,17 +502,40 @@ function bugCard(b) {
 // ── Event delegation ──────────────────────────────────────────────────────────
 
 document.getElementById('board').addEventListener('click', e => {
+  const refBtn    = e.target.closest('.bug-ref');
   const editBtn   = e.target.closest('.edit-btn');
   const deleteBtn = e.target.closest('.delete-btn');
+  if (refBtn)    { e.stopPropagation(); copyBugRef(refBtn); return; }
   if (editBtn)   openEditModal(editBtn.dataset.id);
   if (deleteBtn) deleteBug(deleteBtn.dataset.id);
 });
+
+// Tap the number to copy "#42" — the handle you quote when talking to Claude
+async function copyBugRef(btn) {
+  const ref = btn.dataset.ref;
+  if (!ref) return;
+  try {
+    await navigator.clipboard.writeText('#' + ref);
+    const orig = btn.textContent;
+    btn.textContent = 'copied';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = orig; btn.classList.remove('copied'); }, 1200);
+  } catch {
+    // Clipboard blocked (common in iOS standalone) — select it so it can be
+    // copied by hand rather than failing silently
+    const r = document.createRange();
+    r.selectNodeContents(btn);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+}
 
 // Double-click (or double-tap) anywhere on a card opens it for editing
 document.getElementById('board').addEventListener('dblclick', e => {
   const card = e.target.closest('.bug-card');
   if (!card) return;
-  if (e.target.closest('.bug-actions')) return; // buttons/dropdown keep their own behavior
+  if (e.target.closest('.bug-actions, .bug-ref')) return; // these keep their own behavior
   openEditModal(card.dataset.id);
 });
 
@@ -582,6 +674,8 @@ document.getElementById('addBugBtn').addEventListener('click', async () => {
     title,
     category:    document.getElementById('bugCategory').value,
     status:      document.getElementById('bugStatus').value,
+    // Blank means "let the column decide" — the database fills it in.
+    assigned_to: document.getElementById('bugAssignee').value || null,
     reporter:    currentUser?.email || '',
     steps:       '',
     notes:       '',
@@ -597,6 +691,7 @@ document.getElementById('addBugBtn').addEventListener('click', async () => {
   document.getElementById('bugTitle').value = '';
   document.getElementById('bugCategory').value  = '';
   document.getElementById('bugStatus').value    = 'open';
+  document.getElementById('bugAssignee').value  = '';
   if (!TOUCH_DEVICE) document.getElementById('bugTitle').focus();
 });
 
@@ -608,6 +703,42 @@ document.getElementById('bugTitle').addEventListener('keydown', e => {
 
 document.getElementById('searchInput').addEventListener('input', renderAll);
 document.getElementById('categoryFilter').addEventListener('change', renderAll);
+
+// The assignee filter and sort stick per device (Davis's phone stays on
+// "Davis"), and can be preset from the URL so Stevo HQ can deep-link straight
+// to one person's cards: ?assignee=Davis, ?sort=assignee, ?ref=42.
+const VIEW_PREFS = 'bugtracker.view';
+
+function loadViewPrefs() {
+  let prefs = {};
+  try { prefs = JSON.parse(localStorage.getItem(VIEW_PREFS) || '{}'); } catch { /* ignore */ }
+  const params = new URLSearchParams(location.search);
+  const assignee = params.get('assignee') ?? prefs.assignee ?? '';
+  const sort     = params.get('sort')     ?? prefs.sort     ?? 'created';
+  const ref      = params.get('ref');
+  const assigneeSel = document.getElementById('assigneeFilter');
+  const sortSel     = document.getElementById('sortSelect');
+  if ([...assigneeSel.options].some(o => o.value === assignee)) assigneeSel.value = assignee;
+  if (SORTERS[sort]) sortSel.value = sort;
+  if (ref) {
+    // A link to one card: show it regardless of who owns it
+    assigneeSel.value = '';
+    document.getElementById('searchInput').value = '#' + ref.replace(/^#/, '');
+  }
+}
+
+function saveViewPrefs() {
+  try {
+    localStorage.setItem(VIEW_PREFS, JSON.stringify({
+      assignee: document.getElementById('assigneeFilter').value,
+      sort:     document.getElementById('sortSelect').value,
+    }));
+  } catch { /* private mode etc. */ }
+}
+
+document.getElementById('assigneeFilter').addEventListener('change', () => { saveViewPrefs(); renderAll(); });
+document.getElementById('sortSelect').addEventListener('change',     () => { saveViewPrefs(); renderAll(); });
+loadViewPrefs();
 
 // ── Drag & drop ───────────────────────────────────────────────────────────────
 
@@ -661,10 +792,13 @@ function openEditModal(id) {
   if (!b) return;
   editingBugId = id;
   editingAttachments = Array.isArray(b.attachments) ? [...b.attachments] : [];
+  document.getElementById('editModalTitle').textContent =
+    b.ref != null ? `Edit #${b.ref}` : 'Edit Bug';
   document.getElementById('editTitle').value      = b.title;
   document.getElementById('editCategory').value   = b.category || '';
   document.getElementById('editLoe').value        = b.loe || '';
   document.getElementById('editStatus').value     = b.status;
+  document.getElementById('editAssignee').value   = assigneeKey(b) || (b.status === 'closed' ? 'Steve' : 'Bots');
   document.getElementById('editReporter').value   = b.reporter   || '';
   document.getElementById('editSteps').value      = b.steps      || '';
   document.getElementById('editNotes').value      = b.notes      || '';
@@ -776,6 +910,7 @@ document.getElementById('editSaveBtn').addEventListener('click', async () => {
     category:    document.getElementById('editCategory').value,
     loe:         document.getElementById('editLoe').value,
     status:      document.getElementById('editStatus').value,
+    assigned_to: document.getElementById('editAssignee').value,
     reporter:    document.getElementById('editReporter').value.trim(),
     steps:       document.getElementById('editSteps').value.trim(),
     notes:       document.getElementById('editNotes').value.trim(),

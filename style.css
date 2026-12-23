@@ -298,7 +298,7 @@ body {
 .board {
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 10px;
   padding: 10px 16px 12px;
   overflow: hidden;
@@ -379,7 +379,30 @@ body {
   font-size: 13px;
   margin-bottom: 8px;
   color: var(--text);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
 }
+
+.bug-title-text { min-width: 0; }
+
+/* The quotable handle — tap to copy "#42" */
+.bug-ref {
+  flex-shrink: 0;
+  background: var(--bg);
+  border: 1px solid var(--border2);
+  border-radius: 5px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 5px;
+  cursor: pointer;
+  line-height: 1.5;
+}
+.bug-ref:hover  { color: var(--text); border-color: var(--primary); }
+.bug-ref.copied { color: #4ade80; border-color: #14532d; background: #10321e; }
 
 .bug-meta {
   display: flex;
@@ -404,6 +427,13 @@ body {
 .badge-loe.loe-low    { background: #10321e; color: #4ade80; }
 .badge-category   { background: #2d1e40; color: #c4b5fd; }
 .badge-reporter   { background: #1e2a20; color: #86efac; }
+
+/* Who owns the card — one colour per person, same three everywhere (HQ too) */
+.badge-assignee                { font-weight: 700; }
+.badge-assignee.assignee-steve { background: #0f2e22; color: #4ade80; border: 1px solid #14532d; }
+.badge-assignee.assignee-davis { background: #0c2a3b; color: #7dd3fc; border: 1px solid #0c4a6e; }
+.badge-assignee.assignee-bots  { background: #1f2937; color: #cbd5e1; border: 1px solid #374151; }
+.badge-assignee.assignee-none  { background: #3b0f0f; color: #fca5a5; border: 1px dashed #7f1d1d; }
 
 /* "updated X ago" — subtle by default, lit up when touched in the last hour */
 .badge-updated {
@@ -659,7 +689,7 @@ body {
 /* Tablet: keep all 6 columns, let the board scroll sideways */
 @media (min-width: 821px) and (max-width: 1200px) {
   .board {
-    grid-template-columns: repeat(6, minmax(210px, 1fr));
+    grid-template-columns: repeat(7, minmax(200px, 1fr));
     overflow-x: auto;
   }
 }
@@ -733,7 +763,7 @@ body {
   /* Toolbar: search + filters stack, stat chips hidden (tabs show counts) */
   .toolbar { flex-wrap: wrap; padding: 8px 14px; gap: 6px; }
   .search-input { flex: 1 1 100%; max-width: none; }
-  .toolbar .form-select { flex: 1; width: auto; min-width: 0; font-size: 14px; padding: 10px 8px; }
+  .toolbar .form-select { flex: 1 1 30%; width: auto; min-width: 0; font-size: 14px; padding: 10px 8px; }
   .stats-inline { display: none; }
 
   /* Status tab bar */
@@ -784,6 +814,8 @@ body {
   .column.mobile-active { display: flex; }
   .column-header { display: none; }
   .column-body { padding: 0 0 32px; gap: 10px; }
+
+  .bug-ref { font-size: 12px; padding: 2px 7px; }
 
   /* Cards: larger text, roomier targets, status dropdown for moving */
   .bug-card { padding: 14px; border-color: var(--border2); }
